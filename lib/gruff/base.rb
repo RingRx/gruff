@@ -202,6 +202,7 @@ module Gruff
       @legend_padding = 7.0
       @legend_box_size = 10.0
       @legend_position = :top_right
+      @legend_max_columns = nil # RingRx fork: column cap for the :top legend layout
 
       @no_data_message = 'No Data'
 
@@ -261,16 +262,31 @@ module Gruff
     # Set the corner position of the floating legend. Accepts +:top_right+ (default),
     # +:top_left+, +:bottom_right+, or +:bottom_left+.
     #
+    # === RingRx fork extension ===
+    # Also accepts +:top+, which lays the legend out as a horizontal multi-column
+    # grid centered ABOVE the plot, wrapping into as many rows as needed, and
+    # reserves vertical space for it so it never overlaps the data. This restores
+    # the spread-across-the-top legend behavior that existed before Gruff's 0.32
+    # legend rewrite (which made every position a single downward column). See
+    # FORK.md for the rationale and the upstream-convergence plan. Use
+    # {#legend_max_columns=} to cap the number of columns in this mode.
+    #
     # @param position [Symbol] the position.
     # @rbs position: Symbol
     # @rbs return: void
     def legend_position=(position)
-      unless %i[top_right top_left bottom_right bottom_left].include?(position)
-        raise ArgumentError, 'Invalid legend position. Must be :top_right, :top_left, :bottom_right, or :bottom_left.'
+      unless %i[top top_right top_left bottom_right bottom_left].include?(position)
+        raise ArgumentError, 'Invalid legend position. Must be :top, :top_right, :top_left, :bottom_right, or :bottom_left.'
       end
 
       @legend_position = position
     end
+
+    # === RingRx fork extension ===
+    # Cap the number of columns used by the +:top+ legend layout. When +nil+
+    # (default) the column count is chosen automatically from the available width.
+    # Has no effect for the corner (single-column) legend positions.
+    attr_writer :legend_max_columns #: (Integer | nil)
 
     # Height of staggering between labels.
     # @deprecated
@@ -849,6 +865,10 @@ module Gruff
       legend_labels = store.data.map(&:label).reject(&:empty?)
       return if legend_labels.empty?
 
+      # RingRx fork: the :top position uses a centered, wrapping multi-column grid
+      # above the plot instead of a single floating column. See FORK.md.
+      return draw_legend_top(legend_labels) if @legend_position == :top
+
       line_height = [legend_caps_height, @legend_box_size].max + @legend_spacing
       max_legend_label_width = legend_labels.map { |l| calculate_width(@legend_font, l) }.max || 0.0
 
@@ -900,6 +920,84 @@ module Gruff
 
         current_y_offset += line_height
       end
+    end
+
+    # === RingRx fork extension ===
+    # Lay the legend out as a horizontal, centered, multi-column grid above the
+    # plot. Columns wrap into as many rows as needed; the rows are centered across
+    # the graph width. setup_top_margin reserves the matching vertical space (via
+    # legend_top_grid), so this never overlaps the plotted data regardless of the
+    # number of series. This restores the pre-0.32 spread-across-the-top legend.
+    #
+    # @rbs legend_labels: Array[String]
+    # @rbs return: void
+    def draw_legend_top(legend_labels)
+      grid = legend_top_grid
+      return if grid.nil?
+
+      cell_width  = grid[:cell_width]
+      line_height = grid[:line_height]
+      columns     = grid[:columns]
+
+      data_rows = store.data.reject { |dr| dr.label.to_s.empty? }
+
+      # Vertical band reserved by setup_top_margin sits just below the title.
+      band_top = @top_margin + (hide_title? ? 0.0 : title_caps_height + @title_margin)
+      band_top += @legend_margin
+
+      data_rows.each_with_index do |data_row, i|
+        row = i / columns
+        col = i % columns
+
+        # Number of items on this row (last row may be partial) -> center them.
+        items_in_row = [data_rows.size - (row * columns), columns].min
+        row_width = items_in_row * cell_width
+        row_left  = ((@raw_columns - row_width) / 2.0) + (col * cell_width)
+        row_top   = band_top + (row * line_height)
+
+        # Color swatch.
+        rect_renderer = Gruff::Renderer::Rectangle.new(renderer, color: data_row.color)
+        rect_renderer.render(row_left,
+                             row_top,
+                             row_left + @legend_box_size,
+                             row_top + @legend_box_size)
+
+        # Label text to the right of the swatch.
+        label_width = calculate_width(@legend_font, data_row.label)
+        text_renderer = Gruff::Renderer::Text.new(renderer, data_row.label, font: @legend_font)
+        text_renderer.add_to_render_queue(label_width,
+                                          @legend_box_size,
+                                          row_left + (@legend_box_size * 1.5),
+                                          row_top,
+                                          Magick::CenterGravity)
+      end
+    end
+
+    # === RingRx fork extension ===
+    # Compute the grid geometry for the :top legend layout: per-cell width, line
+    # height, column count and row count. Shared by draw_legend_top (drawing) and
+    # setup_top_margin (space reservation) so the two always agree. Returns nil if
+    # there are no labels.
+    #
+    # @rbs return: Hash[Symbol, untyped] | nil
+    def legend_top_grid
+      labels = store.data.map(&:label).reject { |l| l.to_s.empty? }
+      return nil if labels.empty?
+
+      line_height = [legend_caps_height, @legend_box_size].max + @legend_spacing
+      max_label_width = labels.map { |l| calculate_width(@legend_font, l) }.max || 0.0
+      # swatch (box + gap) + label + inter-cell gutter
+      cell_width = (@legend_box_size * 1.5) + max_label_width + @legend_margin
+
+      usable_width = @raw_columns - (@left_margin + @right_margin)
+      auto_columns = [(usable_width / cell_width).floor, 1].max
+      columns = auto_columns
+      columns = [columns, @legend_max_columns].min if @legend_max_columns.to_i > 0
+      columns = [columns, labels.size].min
+
+      rows = (labels.size.to_f / columns).ceil
+
+      { cell_width: cell_width, line_height: line_height, columns: columns, rows: rows }
     end
 
     # Draws a title on the graph.
@@ -1157,8 +1255,21 @@ module Gruff
     def setup_top_margin
       # When @hide title, leave a title_margin space for aesthetics.
       # Same with @hide_legend
-      @top_margin +
-        (hide_title? ? @title_margin : title_caps_height + @title_margin)
+      base = @top_margin +
+             (hide_title? ? @title_margin : title_caps_height + @title_margin)
+
+      # RingRx fork: the :top legend sits in a reserved band below the title and
+      # above the plot. Add its grid height (plus margins) so the plot starts below
+      # it and the legend never overlaps the data. See FORK.md.
+      if !@hide_legend && @legend_position == :top
+        grid = legend_top_grid
+        if grid
+          legend_block = (grid[:line_height] * grid[:rows]) + (@legend_margin * 2)
+          base += legend_block
+        end
+      end
+
+      base
     end
 
     # @rbs return: Float

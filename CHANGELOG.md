@@ -1,5 +1,18 @@
 # Change Log
 
+## [RingRx fork] Unreleased
+### Added
+* `legend_position = :top` (opt-in) — lays the legend out as a centered,
+  wrapping, multi-column grid ABOVE the plot and reserves vertical space for it,
+  so it never overlaps the data regardless of series count. Restores the
+  pre-0.32 spread-across-the-top legend that the 0.32 floating-legend rewrite
+  (#679) removed. The four corner positions are unchanged.
+* `legend_max_columns=` — optional cap on the number of columns used by the
+  `:top` legend layout. `nil` (default) auto-fits columns to the available width.
+
+  See FORK.md for the rationale and the upstream-convergence plan. This is a
+  backward-compatible, opt-in addition intended to be proposed upstream.
+
 ## 0.32.0
 ### Added
 * Add floating legend support (#679)
